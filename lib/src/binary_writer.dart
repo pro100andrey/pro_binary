@@ -1306,8 +1306,14 @@ extension BinaryWriterPosition on BinaryWriter {
   /// [target] - The index where the block should be moved to
   ///   (must be <= start).
   ///
-  /// Throws [RangeError] if parameters define an invalid range or would cause
-  /// data corruption.
+  /// **Contract (debug-only):** the arguments must satisfy
+  /// `0 <= target <= start <= end <= bytesWritten`. These invariants are
+  /// checked with [assert]s, so they are enforced in debug/test builds but
+  /// compiled out in release. This keeps the hot "Reserve & Backpatch" path
+  /// allocation- and branch-free in production; callers are responsible for
+  /// passing valid ranges. Violating the contract in release mode results in
+  /// undefined behavior (buffer corruption or a low-level error from the
+  /// underlying copy).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void shiftBytes(int start, int end, int target) {

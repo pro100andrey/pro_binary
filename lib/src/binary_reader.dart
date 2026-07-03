@@ -1051,7 +1051,7 @@ extension _BinaryReaderInternal on BinaryReader {
 final class _ReaderState {
   _ReaderState(Uint8List buffer)
     : list = buffer,
-      data = ByteData.sublistView(buffer).asUnmodifiableView(),
+      data = ByteData.sublistView(buffer),
       buffer = buffer.buffer,
       length = buffer.length,
       baseOffset = buffer.offsetInBytes,
@@ -1084,7 +1084,7 @@ final class _ReaderState {
   @pragma('dart2js:tryInline')
   void rebind(Uint8List newBuffer) {
     list = newBuffer;
-    data = ByteData.sublistView(newBuffer).asUnmodifiableView();
+    data = ByteData.sublistView(newBuffer);
     buffer = newBuffer.buffer;
     length = newBuffer.length;
     baseOffset = newBuffer.offsetInBytes;
