@@ -359,6 +359,39 @@ extension BinaryReaderNumeric on BinaryReader {
     return value;
   }
 
+  /// Reads a 24-bit unsigned integer (0 to 16,777,215).
+  ///
+  /// [endian] specifies byte order (defaults to big-endian).
+  ///
+  /// [ByteData] has no native 24-bit accessor, so the value is composed from
+  /// three bytes. This is web-safe (pure byte ops, no 64-bit path).
+  ///
+  /// Counterpart to `BinaryWriter.writeUint24`; used e.g. for the HTTP/2 frame
+  /// header length (RFC 7540 §4.1).
+  ///
+  /// Example:
+  /// ```dart
+  /// final frameLength = reader.readUint24();
+  /// ```
+  ///
+  /// Throws [RangeError] if insufficient bytes are available.
+  @pragma('vm:prefer-inline')
+  @pragma('dart2js:tryInline')
+  int readUint24([Endian endian = .big]) {
+    _checkBounds(3, 'Uint24');
+
+    final data = _rs.data;
+    final o = _rs.offset;
+    final b0 = data.getUint8(o);
+    final b1 = data.getUint8(o + 1);
+    final b2 = data.getUint8(o + 2);
+    _rs.offset = o + 3;
+
+    return endian == .big
+        ? (b0 << 16) | (b1 << 8) | b2
+        : b0 | (b1 << 8) | (b2 << 16);
+  }
+
   /// Reads a 32-bit unsigned integer (0 to 4,294,967,295).
   ///
   /// [endian] specifies byte order (defaults to big-endian).

@@ -1,7 +1,7 @@
 name: pro_binary
 description: Efficient binary serialization library for Dart. Encodes and decodes various data types.
 
-version: 6.0.0
+version: 6.1.0
 
 repository: https://github.com/pro100andrey/pro_binary
 issue_tracker: https://github.com/pro100andrey/pro_binary/issues
@@ -27,11 +27,11 @@ environment:
   sdk: ^3.10.0
 
 dependencies:
-  meta: ^1.18.2
+  meta: ^1.18.3
 
 dev_dependencies:
   benchmark_harness: ^2.4.0
   pro_lints: ^6.1.0
-  test: ^1.31.1
+  test: ^1.31.2
 
 

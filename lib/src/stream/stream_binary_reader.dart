@@ -190,6 +190,41 @@ extension type StreamBinaryReader._(_StreamReaderState _s)
     return _readCrossChunk(2, (data) => data.getInt16(0, endian));
   }
 
+  /// Reads a 24-bit unsigned integer.
+  ///
+  /// Throws [NotEnoughDataException] if fewer than 3 bytes are available.
+  ///
+  /// [endian] specifies byte order (defaults to big-endian). Handles the case
+  /// where the 3 bytes are split across chunk boundaries.
+  @pragma('vm:prefer-inline')
+  @pragma('dart2js:tryInline')
+  int readUint24([Endian endian = Endian.big]) {
+    _checkAvailable(3);
+
+    final cr = _s.currentReader!;
+    if (cr.availableBytes >= 3) {
+      final val = cr.readUint24(endian);
+
+      _s.availableBytes -= 3;
+
+      if (cr.availableBytes == 0) {
+        _advanceChunk();
+      }
+
+      return val;
+    }
+
+    return _readCrossChunk(3, (data) {
+      final b0 = data.getUint8(0);
+      final b1 = data.getUint8(1);
+      final b2 = data.getUint8(2);
+
+      return endian == .big
+          ? (b0 << 16) | (b1 << 8) | b2
+          : b0 | (b1 << 8) | (b2 << 16);
+    });
+  }
+
   /// Reads a 32-bit unsigned integer.
   ///
   /// Throws [NotEnoughDataException] if fewer than 4 bytes are available.

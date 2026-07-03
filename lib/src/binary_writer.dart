@@ -126,6 +126,12 @@ extension BinaryWriterCore on BinaryWriter {
   ///
   /// After calling this method, the writer is reset and ready for reuse.
   ///
+  /// **Scatter-gather mode:** if [writeView] has been called, the sealed
+  /// segments and pending tail are flattened into one contiguous [Uint8List]
+  /// (always a copy — this includes copying the borrowed [writeView] payloads),
+  /// and the [copy] flag is ignored. To avoid copying payloads, use
+  /// [takeChunks] / [writeTo] instead.
+  ///
   /// Example:
   /// ```dart
   /// final writer = BinaryWriter();
@@ -136,6 +142,16 @@ extension BinaryWriterCore on BinaryWriter {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   Uint8List takeBytes({bool copy = false}) {
+    // Scatter-gather mode: flatten sealed segments + the pending tail into one
+    // contiguous buffer (a copy) so the classic contiguous contract still holds
+    // even after a writeView. See [writeView].
+    if (_ws.segments != null) {
+      final result = _flattenSegments();
+      _ws._initializeBuffer();
+
+      return result;
+    }
+
     if (copy) {
       final result = _ws.list.sublist(0, _ws.offset);
       _ws.offset = 0;
@@ -158,6 +174,10 @@ extension BinaryWriterCore on BinaryWriter {
   /// **Note:** Since this returns a view, the content of the returned list
   /// will change if you continue writing to this writer.
   ///
+  /// **Scatter-gather mode:** if [writeView] has been called, a live view can't
+  /// represent the whole output, so this returns a flattened **copy** (a
+  /// snapshot) without resetting — it will *not* reflect subsequent writes.
+  ///
   /// **Use case:** When you need to inspect or copy data mid-stream.
   ///
   /// Example:
@@ -170,7 +190,15 @@ extension BinaryWriterCore on BinaryWriter {
   /// ```
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
-  Uint8List toBytes() => Uint8List.sublistView(_ws.list, 0, _ws.offset);
+  Uint8List toBytes() {
+    // In scatter-gather mode a live view can't represent the whole output, so
+    // return a flattened snapshot (a copy) without resetting the writer.
+    if (_ws.segments != null) {
+      return _flattenSegments();
+    }
+
+    return Uint8List.sublistView(_ws.list, 0, _ws.offset);
+  }
 
   /// Resets the writer to its initial state, discarding all written data.
   @pragma('vm:prefer-inline')
@@ -425,6 +453,48 @@ extension BinaryWriterNumeric on BinaryWriter {
     _ws.ensureTwoBytes();
     _ws.data.setInt16(_ws.offset, value, endian);
     _ws.offset += 2;
+  }
+
+  /// Writes a 24-bit unsigned integer (0 to 16,777,215).
+  ///
+  /// [endian] specifies byte order (defaults to big-endian).
+  ///
+  /// [ByteData] has no native 24-bit accessor, so the value is composed from
+  /// three bytes. This is web-safe (pure byte ops, no 64-bit path).
+  ///
+  /// Used by protocols with 24-bit length fields, notably the HTTP/2 frame
+  /// header length (RFC 7540 §4.1).
+  ///
+  /// Example:
+  /// ```dart
+  /// writer.writeUint24(0x123456);  // Big-endian: [0x12, 0x34, 0x56]
+  /// ```
+  ///
+  /// Throws [RangeError] if [value] is outside the valid range.
+  @pragma('vm:prefer-inline')
+  @pragma('dart2js:tryInline')
+  void writeUint24(int value, [Endian endian = .big]) {
+    _checkRange(value, 0, 0xffffff, 'Uint24');
+
+    _ws.ensureSize(3);
+    final data = _ws.data;
+    final o = _ws.offset;
+    final hi = (value >> 16) & 0xff;
+    final mid = (value >> 8) & 0xff;
+    final lo = value & 0xff;
+    if (endian == .big) {
+      data
+        ..setUint8(o, hi)
+        ..setUint8(o + 1, mid)
+        ..setUint8(o + 2, lo);
+    } else {
+      data
+        ..setUint8(o, lo)
+        ..setUint8(o + 1, mid)
+        ..setUint8(o + 2, hi);
+    }
+    
+    _ws.offset = o + 3;
   }
 
   /// Writes a 32-bit unsigned integer (0 to 4,294,967,295).
@@ -917,6 +987,144 @@ extension BinaryWriterBytesString on BinaryWriter {
   }
 }
 
+/// Scatter-gather (zero-copy) output methods for [BinaryWriter].
+///
+/// Instead of copying every payload into the writer's growing buffer, these
+/// methods let the writer accumulate an ordered list of **segments** — its own
+/// small owned buffers (headers, scalar fields) interleaved with **borrowed
+/// views** ([writeView], no copy) — and yield them as a chunk list
+/// ([takeChunks]) or stream them to a sink ([writeTo]). This is the classic
+/// `writev`/iovec pattern, ideal for network protocols that emit large borrowed
+/// payloads (e.g. an HTTP/2 DATA frame body) that must not be copied.
+///
+/// The segment list is **lazy** — allocated only on the first [writeView] — so
+/// code that never calls [writeView] behaves exactly as before, with zero
+/// overhead on the contiguous path.
+///
+/// Example:
+/// ```dart
+/// w
+///   ..writeUint24(payload.length)  // frame header (owned)
+///   ..writeUint8(0x0)              // type = DATA
+///   ..writeUint8(endStream ? 0x1 : 0)
+///   ..writeUint32(streamId)
+///   ..writeView(payload);         // header sealed as a segment, body borrowed
+/// w.writeTo(socket.add);          // ordered segments → socket, no payload copy
+/// ```
+extension BinaryWriterScatterGather on BinaryWriter {
+  /// Appends [view] to the output as a **borrowed** segment — its bytes are
+  /// **not** copied.
+  ///
+  /// Any scalar bytes written since the last segment are first sealed as a
+  /// preceding owned segment (a tight copy — a header is only tens of bytes),
+  /// after which the writer reuses its backing buffer for subsequent writes.
+  /// The payload [view] itself is never copied.
+  ///
+  /// The caller **MUST NOT** mutate [view] until the output is consumed via
+  /// [takeChunks] / [takeBytes] / [writeTo] — the writer holds the reference,
+  /// not a copy.
+  ///
+  /// Semantics:
+  /// - An empty [view] is a complete no-op — nothing is sealed or appended, and
+  ///   the writer stays on the zero-copy contiguous path.
+  /// - With no pending scalar bytes (`bytesWritten == 0`), the view is appended
+  ///   without an empty owned segment in front of it.
+  ///
+  /// **After a [writeView], only [takeChunks], [takeBytes], [toBytes],
+  /// [writeTo] and [pendingLength] describe the whole output.** [bytesWritten],
+  /// [capacity], and the position / random-access surface ([seek], [skip],
+  /// [reserve], [shiftBytes], `set*`/`get*`, `operator []`/`[]=`) operate only
+  /// on the current unsealed tail: bytes already sealed into segments are not
+  /// reachable, so offsets captured before a [writeView] no longer refer to
+  /// them. Building and back-patching the *current* (tail) frame's header
+  /// before its [writeView] is fine; reaching back into an earlier sealed
+  /// header is not.
+  @pragma('vm:prefer-inline')
+  @pragma('dart2js:tryInline')
+  void writeView(Uint8List view) {
+    // An empty view is a complete no-op: it must not allocate the segment list
+    // or flip the writer off the zero-copy contiguous path.
+    if (view.isEmpty) {
+      return;
+    }
+
+    final segs = _ws.segments ??= <Uint8List>[];
+    final offset = _ws.offset;
+    if (offset > 0) {
+      // Copy the small owned prefix (a frame header is tens of bytes) into a
+      // right-sized segment, then reuse the same backing buffer: no oversized
+      // retention, no realloc, and the pooled buffer stays hot.
+      final head = Uint8List(offset)..setRange(0, offset, _ws.list);
+      segs.add(head);
+      _ws.offset = 0;
+    }
+
+    segs.add(view);
+  }
+
+  /// Returns the ordered output as a list of segments (owned buffers + borrowed
+  /// views) and resets the writer (like [takeBytes]).
+  ///
+  /// Concatenating the returned segments yields exactly what a copying
+  /// [takeBytes] would have produced. Borrowed payloads passed to [writeView]
+  /// appear as the **same** [Uint8List] instances (no copy).
+  ///
+  /// If [writeView] was never called, returns a single contiguous chunk (or an
+  /// empty list when nothing was written).
+  List<Uint8List> takeChunks() {
+    final segs = _ws.segments;
+    final offset = _ws.offset;
+
+    if (segs == null) {
+      // Never segmented — one contiguous chunk (a view, like takeBytes).
+      final one = Uint8List.sublistView(_ws.list, 0, offset);
+      _ws._initializeBuffer();
+
+      // Return a growable list on every path (the segmented path returns the
+      // internal growable list too) so callers get a consistent mutable result.
+      return one.isEmpty ? <Uint8List>[] : <Uint8List>[one];
+    }
+
+    if (offset > 0) {
+      // Seal the trailing scalar bytes as a final owned segment. This is a view
+      // into the current buffer, which _initializeBuffer() then detaches.
+      segs.add(Uint8List.sublistView(_ws.list, 0, offset));
+    }
+    // _initializeBuffer() nulls _ws.segments; we return the captured list.
+    _ws._initializeBuffer();
+
+    return segs;
+  }
+
+  /// Streams the ordered segments to [sink] (e.g. `socket.add`) and resets the
+  /// writer. Equivalent to `for (final s in takeChunks()) sink(s);`.
+  @pragma('vm:prefer-inline')
+  @pragma('dart2js:tryInline')
+  void writeTo(void Function(List<int> bytes) sink) {
+    for (final seg in takeChunks()) {
+      sink(seg);
+    }
+  }
+
+  /// The total number of bytes buffered across all sealed scatter-gather
+  /// segments plus the current unsealed tail.
+  ///
+  /// Unlike [bytesWritten] — which reflects only the current backing buffer —
+  /// this accounts for bytes moved into segments by [writeView], so it always
+  /// equals the length of the concatenated output.
+  int get pendingLength {
+    final segs = _ws.segments;
+    var total = _ws.offset;
+    if (segs != null) {
+      for (final s in segs) {
+        total += s.length;
+      }
+    }
+
+    return total;
+  }
+}
+
 /// Random access read/write methods for [BinaryWriter].
 ///
 /// These methods allow reading from and writing to arbitrary positions in the
@@ -1338,6 +1546,26 @@ extension BinaryWriterPosition on BinaryWriter {
 
 /// Internal methods for [BinaryWriter].
 extension _BinaryWriterInternal on BinaryWriter {
+  /// Concatenates all sealed scatter-gather `segments` and the current tail
+  /// into one contiguous buffer (a copy). Callers guarantee `segments != null`.
+  Uint8List _flattenSegments() {
+    final segs = _ws.segments!;
+    final offset = _ws.offset;
+
+    final result = Uint8List(pendingLength);
+    var pos = 0;
+    for (final s in segs) {
+      result.setRange(pos, pos + s.length, s);
+      pos += s.length;
+    }
+
+    if (offset > 0) {
+      result.setRange(pos, pos + offset, _ws.list);
+    }
+
+    return result;
+  }
+
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int _varIntSize(int value) => switch (value) {
@@ -1438,6 +1666,12 @@ final class _WriterState {
   /// use).
   bool _isInPool;
 
+  /// Sealed scatter-gather output segments (owned prefixes + borrowed views).
+  ///
+  /// `null` until the first `BinaryWriter.writeView` — the contiguous fast path
+  /// pays nothing (no allocation, no branch on the numeric write path).
+  List<Uint8List>? segments;
+
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void _initializeBuffer() {
@@ -1447,6 +1681,9 @@ final class _WriterState {
     capacity = alignedSize;
     offset = 0;
     _isInPool = false;
+    // Scatter-gather segments must not survive a reset: a retained segment
+    // would leak borrowed payload views or emit stale data on reuse.
+    segments = null;
   }
 
   @pragma('vm:prefer-inline')

@@ -358,6 +358,98 @@ void main() {
       });
     });
 
+    // Differential invariant: the UTF-8 byte counter [getUtf8Length] and the
+    // UTF-8 encoder [writeString] share the same code-unit classification
+    // (ASCII 4-wide unroll + surrogate handling) but live as separate hand-
+    // tuned loops. These tests lock them to a single source of truth so that a
+    // future edit to one cannot silently drift from the other.
+    group('getUtf8Length agrees with writeString encoder', () {
+      // Boundary-heavy corpus: lengths straddle the `len - 4` unroll window,
+      // mixes ASCII with 2/3/4-byte sequences, and puts multi-byte chars at the
+      // start, middle, and tail so the fast-path exit is exercised everywhere.
+      final wellFormed = <String>[
+        '',
+        'A',
+        'AB',
+        'ABC',
+        'ABCD', // exactly one unroll block
+        'ABCDE', // one block + tail
+        'ABCDEFGH', // two full blocks
+        'A' * 63,
+        'A' * 64,
+        'A' * 65, // around 64-byte buffer alignment
+        'é',
+        'café',
+        'caféABCD',
+        'ABCDcafé',
+        'Привет, мир',
+        '世界',
+        '你好世界ABCD',
+        '🌍',
+        '🚀🌟💻🎉🔥',
+        'Hello, 世界! 🌍',
+        'aπ你🎉bπ你🎉', // 1/2/3/4-byte interleaved
+        'Mix テスト 123 Ω',
+      ];
+
+      test('count == utf8.encode length == encoder bytesWritten', () {
+        for (final s in wellFormed) {
+          final counted = getUtf8Length(s);
+          final encoded = utf8.encode(s).length;
+          final written = (BinaryWriter()..writeString(s)).bytesWritten;
+
+          expect(counted, equals(encoded), reason: 'count vs utf8 for "$s"');
+          expect(
+            written,
+            equals(counted),
+            reason: 'encoder vs count for "$s"',
+          );
+        }
+      });
+
+      test('count == encoder bytesWritten for malformed (allowMalformed)', () {
+        // Lone surrogates: both the counter and the encoder treat each as a
+        // 3-byte U+FFFD replacement, so their byte totals must still agree.
+        final malformed = <String>[
+          String.fromCharCodes([0xD800]), // lone high, at end
+          String.fromCharCodes([0xDC00]), // lone low
+          String.fromCharCodes([0x41, 0xD800]), // 'A' + lone high at end
+          String.fromCharCodes([0xD800, 0x41]), // lone high + 'A'
+          String.fromCharCodes([0xDC00, 0xD800]), // low then high (both lone)
+          String.fromCharCodes([0x41, 0xDC00, 0x42, 0xD83C]), // mixed
+        ];
+
+        for (final s in malformed) {
+          final counted = getUtf8Length(s);
+          final written = (BinaryWriter()..writeString(s)).bytesWritten;
+
+          expect(
+            written,
+            equals(counted),
+            reason: 'encoder vs count for malformed code units ${s.codeUnits}',
+          );
+        }
+      });
+
+      test('writeVarString prefix round-trips the encoder length', () {
+        // writeVarString uses an optimistic-estimate + memmove strategy rather
+        // than calling getUtf8Length; verify its prefix matches the true byte
+        // length that both other paths agree on.
+        for (final s in wellFormed) {
+          final bytes = (BinaryWriter()..writeVarString(s)).takeBytes();
+          final reader = BinaryReader(bytes);
+          final prefixLen = reader.readVarUint();
+
+          expect(
+            prefixLen,
+            equals(getUtf8Length(s)),
+            reason: 'varstring prefix vs count for "$s"',
+          );
+          expect(reader.readString(prefixLen), equals(s));
+        }
+      });
+    });
+
     group('Special UTF-8 cases', () {
       test('writeString with only ASCII (fast path)', () {
         const str = 'OnlyASCII123';

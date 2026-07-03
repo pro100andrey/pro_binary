@@ -32,6 +32,7 @@
 
 - **Extreme Performance:** Built from the ground up for speed. Leverages Dart Extension Types for zero-overhead abstractions and direct memory manipulation.
 - **Zero-Copy Reads:** Deserialization operations return `Uint8List` views instead of allocating new memory arrays, significantly reducing GC (Garbage Collector) pauses.
+- **Scatter-Gather (Zero-Copy) Writes:** Emit large borrowed payloads (e.g. an HTTP/2 DATA frame body) **without copying** via `writeView`, then hand off the ordered segments with `takeChunks()` / `writeTo(sink)` — the classic `writev`/iovec pattern. Lazy: zero overhead when unused.
 - **One-Pass String Encoding:** Features a highly optimized `writeVarString` with optimistic size estimation and native memory shifting. Up to **~30% faster** than standard `utf8.encode`.
 - **Zero-Allocation Object Pooling:** Includes built-in `BinaryWriterPool` to reuse writer instances. Perfect for high-frequency network packets (e.g., game servers, WebSockets).
 - **Compact Encoding:** Native support for VarInt and ZigZag encoding to shrink payload sizes for integers.
@@ -204,8 +205,8 @@ Explore the [example](example/) directory for complete, runnable projects:
 
 | Component | Description |
 | --------- | ----------- |
-| **BinaryWriter** | Fast encoder for fixed-width, VarInt/ZigZag, and one-pass strings. Features automatic expansion, pooling, and in-place buffer manipulation (`skip`, `shiftBytes`). |
-| **BinaryReader** | Zero-copy decoder with advanced navigation (`seek`, `rewind`, `peek`). Optimized for performance. |
+| **BinaryWriter** | Fast encoder for fixed-width (incl. 24-bit `writeUint24`), VarInt/ZigZag, and one-pass strings. Features automatic expansion, pooling, in-place buffer manipulation (`skip`, `shiftBytes`), and scatter-gather zero-copy output (`writeView`, `takeChunks`, `writeTo`). |
+| **BinaryReader** | Zero-copy decoder for fixed-width (incl. 24-bit `readUint24`), VarInt/ZigZag, and strings, with advanced navigation (`seek`, `rewind`, `peek`). Optimized for performance. |
 | **StreamBinaryReader** | Handles async data chunks seamlessly with a transactional `bookmark`/`rollback` model for partial data. |
 | **BinaryStreamTransformer** | The easiest way to parse a `Stream<List<int>>` into a stream of typed messages or objects. |
 | **BinaryWriterPool** | Object pool for `BinaryWriter` to eliminate GC pressure during high-frequency write operations. |
