@@ -237,6 +237,9 @@ final class BinaryWriterPool {
     if (state.capacity <= _maxReusableCapacity && _pool.length < _maxPoolSize) {
       state
         ..offset = 0
+        // Drop any scatter-gather segments (and their borrowed payload views)
+        // so a reused writer never emits stale data or retains foreign buffers.
+        ..segments = null
         .._isInPool = true;
       _pool.add(state);
 

@@ -1,5 +1,33 @@
 <!-- markdownlint-disable-file MD025 -->
 
+# 6.1.0
+
+**New Features:**
+
+- **BinaryWriter**: added `writeUint24(int value, [Endian endian = Endian.big])` — write a 24-bit unsigned integer (range `0..0xFFFFFF`), big-endian by default. Web-safe (pure byte ops, no 64-bit path).
+- **BinaryReader**: added `readUint24([Endian endian = Endian.big])` — read a 24-bit unsigned integer.
+- **StreamBinaryReader**: added `readUint24([Endian endian = Endian.big])` — read a 24-bit unsigned integer, including the path where the 3 bytes are split across chunk boundaries.
+- **BinaryWriter**: added scatter-gather (zero-copy) output:
+  - `writeView(Uint8List view)` — append a **borrowed** payload without copying it; any pending scalar bytes are sealed as a preceding owned segment.
+  - `takeChunks()` — return the ordered output as a list of segments (owned headers + borrowed views); concatenating them equals a copying `takeBytes()`.
+  - `writeTo(void Function(List<int>) sink)` — stream the ordered segments to a sink (e.g. `socket.add`) and reset.
+  - `pendingLength` — total buffered bytes across all sealed segments plus the current tail.
+  - The segment list is **lazy** (allocated only on the first `writeView`), so code that never calls `writeView` keeps the zero-overhead contiguous path.
+
+  24-bit integers and scatter-gather output together cover the HTTP/2 frame codec (RFC 7540 §4): u24 frame length plus zero-copy DATA/HEADERS payloads.
+
+**Improvements:**
+
+- **BinaryWriter**: `takeBytes()` and `toBytes()` transparently flatten scatter-gather segments into one contiguous buffer, so the existing contract still holds after a `writeView` (documented as a copy).
+- **BinaryReader**: dropped the hot-path `asUnmodifiableView()` wrapper on the internal `ByteData` — removes a per-read indirection and a per-`rebind` allocation, and makes reader/writer state symmetric. No API change (the buffer was already mutable via `readBytes` views).
+- **BinaryWriter**: clarified `shiftBytes` documentation — its argument invariants are enforced by debug-only `assert`s (compiled out in release), not a release-mode `RangeError`.
+
+**Tests:**
+
+- Added `test/unit/uint24_test.dart` — round-trip sweep, byte-order assertions, cross-chunk splits (`1+2`, `2+1`, `1+1+1`), rollback, and underflow (both readers).
+- Added `test/unit/binary_writer_scatter_gather_test.dart` — zero-copy payload identity, concatenation-equals-contiguous, interleaved multi-frame ordering, empty-view no-op, `writeTo`, `takeBytes`/`toBytes` after `writeView`, and a pool round-trip.
+- Added a differential UTF-8 test locking `getUtf8Length` to the `writeString` encoder and `utf8.encode` across a boundary corpus (incl. malformed lone surrogates).
+
 # 6.0.0
 
 **BREAKING CHANGES:**
