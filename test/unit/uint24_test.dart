@@ -38,11 +38,12 @@ void main() {
     });
 
     test('interleaves with other widths', () {
-      final bytes = (BinaryWriter()
-            ..writeUint8(0xAB)
-            ..writeUint24(0x123456)
-            ..writeUint32(0xDEADBEEF))
-          .takeBytes();
+      final bytes =
+          (BinaryWriter()
+                ..writeUint8(0xAB)
+                ..writeUint24(0x123456)
+                ..writeUint32(0xDEADBEEF))
+              .takeBytes();
 
       final reader = BinaryReader(bytes);
       expect(reader.readUint8(), equals(0xAB));

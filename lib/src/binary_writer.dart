@@ -493,7 +493,7 @@ extension BinaryWriterNumeric on BinaryWriter {
         ..setUint8(o + 1, mid)
         ..setUint8(o + 2, hi);
     }
-    
+
     _ws.offset = o + 3;
   }
 

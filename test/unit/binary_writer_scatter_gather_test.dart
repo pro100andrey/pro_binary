@@ -35,10 +35,11 @@ void main() {
         ..writeView(payload);
       final gathered = _concat(scatter.takeChunks());
 
-      final copying = (BinaryWriter()
-            ..writeUint32(0xAABBCCDD)
-            ..writeBytes(payload))
-          .takeBytes();
+      final copying =
+          (BinaryWriter()
+                ..writeUint32(0xAABBCCDD)
+                ..writeBytes(payload))
+              .takeBytes();
 
       expect(gathered, equals(copying));
     });
@@ -65,10 +66,11 @@ void main() {
     test('two consecutive views produce two borrowed segments, no empties', () {
       final a = Uint8List.fromList([1, 1]);
       final b = Uint8List.fromList([2, 2]);
-      final chunks = (BinaryWriter()
-            ..writeView(a)
-            ..writeView(b))
-          .takeChunks();
+      final chunks =
+          (BinaryWriter()
+                ..writeView(a)
+                ..writeView(b))
+              .takeChunks();
 
       expect(chunks.length, equals(2));
       expect(identical(chunks[0], a), isTrue);
@@ -76,10 +78,11 @@ void main() {
     });
 
     test('empty view adds no segment', () {
-      final chunks = (BinaryWriter()
-            ..writeUint8(0x7F)
-            ..writeView(Uint8List(0)))
-          .takeChunks();
+      final chunks =
+          (BinaryWriter()
+                ..writeUint8(0x7F)
+                ..writeView(Uint8List(0)))
+              .takeChunks();
 
       expect(chunks.length, equals(1));
       expect(chunks[0], equals([0x7F]));
@@ -103,11 +106,12 @@ void main() {
 
     test('empty view before pending scalars still seals nothing', () {
       final payload = Uint8List.fromList([1, 2]);
-      final chunks = (BinaryWriter()
-            ..writeUint8(0xAA)
-            ..writeView(Uint8List(0)) // no-op
-            ..writeView(payload))
-          .takeChunks();
+      final chunks =
+          (BinaryWriter()
+                ..writeUint8(0xAA)
+                ..writeView(Uint8List(0)) // no-op
+                ..writeView(payload))
+              .takeChunks();
 
       // Header sealed once, payload borrowed once — no empty segment between.
       expect(chunks.length, equals(2));
