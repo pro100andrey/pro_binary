@@ -1,5 +1,9 @@
 <!-- markdownlint-disable-file MD025 -->
 
+# 6.1.1
+
+**Update Deps**: meta: '>=1.18.0 <2.0.0'
+
 # 6.1.0
 
 **New Features:**
