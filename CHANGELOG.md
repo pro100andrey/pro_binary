@@ -1,5 +1,27 @@
 <!-- markdownlint-disable-file MD025 -->
 
+# 6.2.0
+
+**Fixes:**
+
+- **Web**: 64-bit integers now work when compiled to JavaScript. `readUint64`/`readInt64`, `writeUint64`/`writeInt64`, their random-access `get*`/`set*` counterparts and `StreamBinaryReader` used to throw `Unsupported operation: Uint64 accessor not supported by dart2js`. The supported range there is ±(2^53 - 1); reading a value outside it throws `UnsupportedError` rather than returning a rounded number. Native and WebAssembly behaviour is unchanged.
+- **Web**: `writeVarInt`, `writeVarUint`, `readVarInt` and `readVarUint`, also in `StreamBinaryReader`, work when compiled to JavaScript. Negative numbers were written correctly but read back as large positive ones (`-5` as `4294967291`), and anything beyond 32 bits was silently cut off on both write and read. The bytes are now the same as on native platforms, within ±(2^53 - 1); values outside that range throw. **Data with larger numbers written by earlier JavaScript builds is already damaged and cannot be recovered.**
+- **BinaryWriterPool**: a released writer can no longer touch the buffer it gave back. Writing to it, or calling `takeBytes()`/`toBytes()`, throws a `StateError`; before, this was only checked by a debug `assert`, and in release builds it silently wrote into a buffer that could already belong to another writer. Releasing a writer twice stays a no-op even after its buffer was handed out again. The regular write path has no extra checks.
+
+**New Features:**
+
+- **BinaryWriter**: `writeTaggedUint8`, `writeTaggedInt16`, `writeTaggedFloat64` and the other fixed-width variants write a marker byte and a value with a single capacity check.
+- **BinaryWriter**: `insertGap(position, count)` moves the bytes after `position` to the right, the counterpart of `shiftBytes`. Use it when a length prefix turns out larger than the space reserved for it.
+
+**Performance:**
+
+- **BinaryReader**: `readString` decodes ASCII strings of up to 64 bytes without the UTF-8 decoder, and no longer allocates a view of the buffer for longer ones. The `offset` of the `FormatException` for malformed text now counts from the start of the buffer rather than of the string.
+- **BinaryWriter** and **BinaryReader**: error construction and `writeString` are kept out of line, so code that inlines reads and writes compiles to much less machine code.
+
+**Tests:**
+
+- Added a cross-platform suite, `test/web`, which CI runs on the VM, dart2js and dart2wasm.
+
 # 6.1.1
 
 **Update Deps**: meta: '>=1.18.0 <2.0.0'

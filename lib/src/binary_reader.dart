@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'constants.dart';
+import 'int64.dart' as int64;
 import 'internal.dart';
 
 /// A high-performance binary reader for decoding data from a byte buffer.
@@ -166,6 +167,8 @@ extension BinaryReaderVarInt on BinaryReader {
   ///
   /// Throws [FormatException] if the VarInt exceeds 10 bytes (malformed data).
   /// Throws [RangeError] if attempting to read past buffer end.
+  /// When compiled to JavaScript, throws [UnsupportedError] if the value is
+  /// outside ±(2^53 - 1).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int readVarUint() {
@@ -216,6 +219,11 @@ extension BinaryReaderVarInt on BinaryReader {
       return result;
     }
 
+    // JavaScript shifts work on 32 bits and would cut the value off.
+    if (int64.isJs) {
+      return _readVarJs(zigZag: false);
+    }
+
     // Fallback loop for remaining bytes (up to 10 total)
     var shift = 21;
     for (var i = 3; i < 10; i++) {
@@ -255,12 +263,42 @@ extension BinaryReaderVarInt on BinaryReader {
   /// final delta = reader.readVarInt();  // Can be positive or negative
   /// final position = lastPosition + delta;
   /// ```
+  ///
+  /// When compiled to JavaScript, throws [UnsupportedError] if the value is
+  /// outside ±(2^53 - 1).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int readVarInt() {
+    // XOR gives an unsigned 32-bit result in JavaScript, never a negative one.
+    if (int64.isJs) {
+      return _readVarJs(zigZag: true);
+    }
+
     final v = readVarUint();
     // Decode: right shift by 1, XOR with sign-extended LSB
     return (v >>> 1) ^ -(v & 1);
+  }
+
+  /// Reads a VarInt of any size on JavaScript.
+  int _readVarJs({required bool zigZag}) {
+    final list = _rs.list;
+    final len = _rs.length;
+    final start = _rs.offset;
+
+    var end = start;
+    do {
+      if (end - start == 10) {
+        throw const FormatException('VarInt is too long (more than 10 bytes)');
+      }
+      if (end >= len) {
+        throw RangeError('VarInt out of bounds: offset=$start length=$len');
+      }
+    } while ((list[end++] & 0x80) != 0);
+
+    final value = int64.getVarInt(list, start, end, zigZag: zigZag);
+    _rs.offset = end;
+
+    return value;
   }
 }
 
@@ -439,7 +477,8 @@ extension BinaryReaderNumeric on BinaryReader {
   /// **Note:** Since Dart's `int` type is a signed 64-bit integer, this method
   /// will return negative values for numbers greater than 2^63 - 1.
   ///
-  /// On web targets, precision is limited to 2^53.
+  /// Where `int` is a JavaScript number, throws [UnsupportedError] for values
+  /// above 2^53 - 1 instead of rounding them. WebAssembly has full 64-bit ints.
   ///
   /// [endian] specifies byte order (defaults to big-endian).
   ///
@@ -454,7 +493,7 @@ extension BinaryReaderNumeric on BinaryReader {
   int readUint64([Endian endian = .big]) {
     _checkBounds(8, 'Uint64');
 
-    final value = _rs.data.getUint64(_rs.offset, endian);
+    final value = int64.getUint64(_rs.data, _rs.offset, endian);
     _rs.offset += 8;
 
     return value;
@@ -462,7 +501,9 @@ extension BinaryReaderNumeric on BinaryReader {
 
   /// Reads a 64-bit signed integer.
   ///
-  /// Note: Dart's integer precision is limited to 2^53 on web targets.
+  /// Where `int` is a JavaScript number, throws [UnsupportedError] for values
+  /// outside ±(2^53 - 1) instead of rounding them. WebAssembly has full 64-bit
+  /// ints.
   ///
   /// [endian] specifies byte order (defaults to big-endian).
   ///
@@ -477,7 +518,7 @@ extension BinaryReaderNumeric on BinaryReader {
   int readInt64([Endian endian = .big]) {
     _checkBounds(8, 'Int64');
 
-    final value = _rs.data.getInt64(_rs.offset, endian);
+    final value = int64.getInt64(_rs.data, _rs.offset, endian);
     _rs.offset += 8;
 
     return value;
@@ -665,13 +706,11 @@ extension BinaryReaderBytesString on BinaryReader {
 
     _checkBounds(length, 'String');
 
-    final bOffset = _rs.baseOffset;
-    final offset = _rs.offset;
-    final view = _rs.data.buffer.asUint8List(bOffset + offset, length);
+    final start = _rs.offset;
+    final end = start + length;
+    _rs.offset = end;
 
-    _rs.offset += length;
-
-    return utf8.decode(view, allowMalformed: allowMalformed);
+    return _decodeUtf8(_rs.list, start, end, allowMalformed);
   }
 
   /// Reads a length-prefixed UTF-8 encoded string.
@@ -838,7 +877,7 @@ extension BinaryReaderRandomAccess on BinaryReader {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int getUint64(int position, [Endian endian = Endian.big]) =>
-      _rs.data.getUint64(position, endian);
+      int64.getUint64(_rs.data, position, endian);
 
   /// Reads a 64-bit signed integer at the specified [position] without changing
   /// the current read position.
@@ -849,7 +888,7 @@ extension BinaryReaderRandomAccess on BinaryReader {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int getInt64(int position, [Endian endian = Endian.big]) =>
-      _rs.data.getInt64(position, endian);
+      int64.getInt64(_rs.data, position, endian);
 
   /// Reads a 32-bit floating-point number at the specified [position] without
   /// changing the current read position.
@@ -1061,19 +1100,48 @@ extension _BinaryReaderInternal on BinaryReader {
   @pragma('dart2js:tryInline')
   void _checkBounds(int bytes, String type, [int? offset]) {
     final start = offset ?? _rs.offset;
-    final end = start + bytes;
 
+    if (start < 0 || start + bytes > _rs.length) {
+      _throwOutOfBounds(start, bytes, type);
+    }
+  }
+
+  /// Kept out of line so that inlined reads stay small.
+  @pragma('vm:never-inline')
+  Never _throwOutOfBounds(int start, int bytes, String type) {
     if (start < 0 || start > _rs.length) {
       throw RangeError.range(start, 0, _rs.length, 'offset');
     }
 
-    if (end > _rs.length) {
-      throw RangeError(
-        'Not enough bytes to read $type: required $bytes bytes, available '
-        '${_rs.length - _rs.offset} bytes at offset ${_rs.offset}',
-      );
+    throw RangeError(
+      'Not enough bytes to read $type: required $bytes bytes, available '
+      '${_rs.length - _rs.offset} bytes at offset ${_rs.offset}',
+    );
+  }
+}
+
+/// Longest string worth scanning for ASCII before the general decoder.
+///
+/// Short strings are mostly keys and identifiers, and for them the setup cost
+/// of the general decoder dominates. Long ones it handles faster itself.
+const _asciiScanLimit = 64;
+
+/// Decodes `bytes[start, end)` in place, without creating a view of the range.
+String _decodeUtf8(Uint8List bytes, int start, int end, bool allowMalformed) {
+  if (end - start <= _asciiScanLimit) {
+    var i = start;
+    while (i < end && bytes[i] < 0x80) {
+      i++;
+    }
+
+    if (i == end) {
+      return String.fromCharCodes(bytes, start, end);
     }
   }
+
+  return Utf8Decoder(
+    allowMalformed: allowMalformed,
+  ).convert(bytes, start, end);
 }
 
 /// Internal state holder for [BinaryReader].
