@@ -167,6 +167,8 @@ extension BinaryReaderVarInt on BinaryReader {
   ///
   /// Throws [FormatException] if the VarInt exceeds 10 bytes (malformed data).
   /// Throws [RangeError] if attempting to read past buffer end.
+  /// When compiled to JavaScript, throws [UnsupportedError] if the value is
+  /// outside ±(2^53 - 1).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int readVarUint() {
@@ -217,6 +219,11 @@ extension BinaryReaderVarInt on BinaryReader {
       return result;
     }
 
+    // JavaScript shifts work on 32 bits and would cut the value off.
+    if (int64.isJs) {
+      return _readVarJs(zigZag: false);
+    }
+
     // Fallback loop for remaining bytes (up to 10 total)
     var shift = 21;
     for (var i = 3; i < 10; i++) {
@@ -256,12 +263,42 @@ extension BinaryReaderVarInt on BinaryReader {
   /// final delta = reader.readVarInt();  // Can be positive or negative
   /// final position = lastPosition + delta;
   /// ```
+  ///
+  /// When compiled to JavaScript, throws [UnsupportedError] if the value is
+  /// outside ±(2^53 - 1).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int readVarInt() {
+    // XOR gives an unsigned 32-bit result in JavaScript, never a negative one.
+    if (int64.isJs) {
+      return _readVarJs(zigZag: true);
+    }
+
     final v = readVarUint();
     // Decode: right shift by 1, XOR with sign-extended LSB
     return (v >>> 1) ^ -(v & 1);
+  }
+
+  /// Reads a VarInt of any size on JavaScript.
+  int _readVarJs({required bool zigZag}) {
+    final list = _rs.list;
+    final len = _rs.length;
+    final start = _rs.offset;
+
+    var end = start;
+    do {
+      if (end - start == 10) {
+        throw const FormatException('VarInt is too long (more than 10 bytes)');
+      }
+      if (end >= len) {
+        throw RangeError('VarInt out of bounds: offset=$start length=$len');
+      }
+    } while ((list[end++] & 0x80) != 0);
+
+    final value = int64.getVarInt(list, start, end, zigZag: zigZag);
+    _rs.offset = end;
+
+    return value;
   }
 }
 

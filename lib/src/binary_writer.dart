@@ -253,6 +253,9 @@ extension BinaryWriterVarInt on BinaryWriter {
   /// writer.writeVarUint(300);       // 2 bytes
   /// writer.writeVarUint(1000000);   // 3 bytes
   /// ```
+  ///
+  /// When compiled to JavaScript, throws [RangeError] if [value] is outside
+  /// ±(2^53 - 1).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void writeVarUint(int value) {
@@ -262,6 +265,13 @@ extension BinaryWriterVarInt on BinaryWriter {
       _ws.ensureOneByte();
       _ws.list[offset++] = value;
       _ws.offset = offset;
+
+      return;
+    }
+
+    // JavaScript shifts work on 32 bits and would cut the value off.
+    if (int64.isJs && (value < 0 || value > 0xFFFFFFFF)) {
+      _writeVarJs(value, zigZag: false);
 
       return;
     }
@@ -339,13 +349,35 @@ extension BinaryWriterVarInt on BinaryWriter {
   /// writer.writeVarInt(42);   // 1 byte
   /// writer.writeVarInt(-42);  // 1 byte
   /// ```
+  ///
+  /// When compiled to JavaScript, throws [RangeError] if [value] is outside
+  /// ±(2^53 - 1).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void writeVarInt(int value) {
+    if (int64.isJs) {
+      if (value >= -0x80000000 && value <= 0x7FFFFFFF) {
+        writeVarUint(value < 0 ? -2 * value - 1 : 2 * value);
+      } else {
+        _writeVarJs(value, zigZag: true);
+      }
+
+      return;
+    }
+
     // ZigZag: (n << 1) ^ (n >> 63)
     // Maps: 0=>0, -1=>1, 1=>2, -2=>3, 2=>4, -3=>5, 3=>6
     final encoded = (value << 1) ^ (value >> 63);
     writeVarUint(encoded);
+  }
+
+  /// Writes a value that does not fit into 32 bits on JavaScript.
+  void _writeVarJs(int value, {required bool zigZag}) {
+    _checkRange(value, kMinInt64, kMaxInt64, 'VarInt');
+
+    _ws
+      ..ensureSize(10)
+      ..offset = int64.setVarInt(_ws.list, _ws.offset, value, zigZag: zigZag);
   }
 }
 

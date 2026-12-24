@@ -5,6 +5,7 @@
 **Fixes:**
 
 - **Web**: 64-bit integers now work when compiled to JavaScript. `readUint64`/`readInt64`, `writeUint64`/`writeInt64`, their random-access `get*`/`set*` counterparts and `StreamBinaryReader` used to throw `Unsupported operation: Uint64 accessor not supported by dart2js`. The supported range there is ±(2^53 - 1); reading a value outside it throws `UnsupportedError` rather than returning a rounded number. Native and WebAssembly behaviour is unchanged.
+- **Web**: `writeVarInt`, `writeVarUint`, `readVarInt` and `readVarUint`, also in `StreamBinaryReader`, work when compiled to JavaScript. Negative numbers were written correctly but read back as large positive ones (`-5` as `4294967291`), and anything beyond 32 bits was silently cut off on both write and read. The bytes are now the same as on native platforms, within ±(2^53 - 1); values outside that range throw. **Data with larger numbers written by earlier JavaScript builds is already damaged and cannot be recovered.**
 - **BinaryWriterPool**: a released writer can no longer touch the buffer it gave back. Writing to it, or calling `takeBytes()`/`toBytes()`, throws a `StateError`; before, this was only checked by a debug `assert`, and in release builds it silently wrote into a buffer that could already belong to another writer. Releasing a writer twice stays a no-op even after its buffer was handed out again. The regular write path has no extra checks.
 
 **New Features:**

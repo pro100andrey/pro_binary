@@ -426,9 +426,15 @@ extension type StreamBinaryReader._(_StreamReaderState _s)
   /// Reads an unsigned variable-length integer (VarInt format).
   ///
   /// Throws [NotEnoughDataException] if fewer than 1 byte is available.
+  /// When compiled to JavaScript, throws [UnsupportedError] if the value is
+  /// outside ±(2^53 - 1).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int readVarUint() {
+    if (int64.isJs) {
+      return _readVarJs(zigZag: false);
+    }
+
     final cr = _s.currentReader;
     if (cr != null && cr.availableBytes >= 10) {
       final before = cr.availableBytes;
@@ -472,12 +478,34 @@ extension type StreamBinaryReader._(_StreamReaderState _s)
   /// Reads a signed variable-length integer (ZigZag encoding).
   ///
   /// Throws [NotEnoughDataException] if fewer than 1 byte is available.
+  /// When compiled to JavaScript, throws [UnsupportedError] if the value is
+  /// outside ±(2^53 - 1).
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int readVarInt() {
+    if (int64.isJs) {
+      return _readVarJs(zigZag: true);
+    }
+
     final v = readVarUint();
 
     return (v >>> 1) ^ -(v & 1);
+  }
+
+  /// Reads a VarInt on JavaScript, where shifts are limited to 32 bits.
+  int _readVarJs({required bool zigZag}) {
+    final bytes = Uint8List(10);
+
+    for (var i = 0; i < 10; i++) {
+      final byte = readUint8();
+      bytes[i] = byte;
+
+      if ((byte & 0x80) == 0) {
+        return int64.getVarInt(bytes, 0, i + 1, zigZag: zigZag);
+      }
+    }
+
+    throw const FormatException('VarInt is too long (more than 10 bytes)');
   }
 
   /// Reads a sequence of bytes.
