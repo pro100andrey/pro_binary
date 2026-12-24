@@ -188,7 +188,7 @@ final class BinaryWriterPool {
       }
 
       _acquireHit++;
-      final state = _pool.removeAt(bestIndex).._isInPool = false;
+      final state = _pool.removeAt(bestIndex);
 
       if (state.capacity < size) {
         state.ensureSize(size);
@@ -224,29 +224,34 @@ final class BinaryWriterPool {
   }
 
   /// Returns a [BinaryWriter] to the default global pool.
+  ///
+  /// [writer] loses its buffer and must not be used afterwards: writing to it
+  /// or taking its bytes throws a [StateError]. Releasing it again is a no-op.
   static void release(BinaryWriter writer) => global.releaseInstance(writer);
 
   /// Returns a [BinaryWriter] to this specific pool instance.
+  ///
+  /// [writer] loses its buffer and must not be used afterwards: writing to it
+  /// or taking its bytes throws a [StateError]. Releasing it again is a no-op.
   void releaseInstance(BinaryWriter writer) {
     final state = writer._ws;
 
-    if (state._isInPool) {
+    if (state._isReleased) {
       return;
     }
 
-    if (state.capacity <= _maxReusableCapacity && _pool.length < _maxPoolSize) {
-      state
-        ..offset = 0
-        // Drop any scatter-gather segments (and their borrowed payload views)
-        // so a reused writer never emits stale data or retains foreign buffers.
-        ..segments = null
-        .._isInPool = true;
-      _pool.add(state);
+    final capacity = state.capacity;
+    // Detaches the buffer from [writer] even if it is not kept, so that using a
+    // released writer fails every time and not only for some buffer sizes.
+    final reusable = state._release();
+
+    if (capacity <= _maxReusableCapacity && _pool.length < _maxPoolSize) {
+      _pool.add(reusable);
 
       if (_pool.length > _peakPoolSize) {
         _peakPoolSize = _pool.length;
       }
-    } else if (state.capacity > _maxReusableCapacity) {
+    } else if (capacity > _maxReusableCapacity) {
       _discardedLargeBuffers++;
     } else {
       _discardedPoolFull++;

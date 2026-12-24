@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
 import 'constants.dart';
+import 'int64.dart' as int64;
+import 'internal.dart';
 
 part 'binary_writer_pool.dart';
 part 'string_utils.dart';
@@ -142,6 +144,8 @@ extension BinaryWriterCore on BinaryWriter {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   Uint8List takeBytes({bool copy = false}) {
+    _ws._checkNotReleased();
+
     // Scatter-gather mode: flatten sealed segments + the pending tail into one
     // contiguous buffer (a copy) so the classic contiguous contract still holds
     // even after a writeView. See [writeView].
@@ -191,6 +195,8 @@ extension BinaryWriterCore on BinaryWriter {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   Uint8List toBytes() {
+    _ws._checkNotReleased();
+
     // In scatter-gather mode a live view can't represent the whole output, so
     // return a flattened snapshot (a copy) without resetting the writer.
     if (_ws.segments != null) {
@@ -543,7 +549,7 @@ extension BinaryWriterNumeric on BinaryWriter {
   /// is limited to the range 0 to 2^63 - 1 (9,223,372,036,854,775,807).
   /// Values above this cannot be represented as positive integers in Dart.
   ///
-  /// On web targets, precision is further limited to 2^53.
+  /// Where `int` is a JavaScript number, the limit is 2^53 - 1.
   ///
   /// [endian] specifies byte order (defaults to big-endian).
   ///
@@ -559,13 +565,13 @@ extension BinaryWriterNumeric on BinaryWriter {
     _checkRange(value, 0, kMaxInt64, 'Uint64');
 
     _ws.ensureEightBytes();
-    _ws.data.setUint64(_ws.offset, value, endian);
+    int64.setUint64(_ws.data, _ws.offset, value, endian);
     _ws.offset += 8;
   }
 
   /// Writes a 64-bit signed integer.
   ///
-  /// Note: Dart's integer precision is limited to 2^53 for web targets.
+  /// Where `int` is a JavaScript number, the range is ±(2^53 - 1).
   ///
   /// [endian] specifies byte order (defaults to big-endian).
   ///
@@ -581,7 +587,7 @@ extension BinaryWriterNumeric on BinaryWriter {
     _checkRange(value, kMinInt64, kMaxInt64, 'Int64');
 
     _ws.ensureEightBytes();
-    _ws.data.setInt64(_ws.offset, value, endian);
+    int64.setInt64(_ws.data, _ws.offset, value, endian);
     _ws.offset += 8;
   }
 
@@ -1042,6 +1048,8 @@ extension BinaryWriterScatterGather on BinaryWriter {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void writeView(Uint8List view) {
+    _ws._checkNotReleased();
+
     // An empty view is a complete no-op: it must not allocate the segment list
     // or flip the writer off the zero-copy contiguous path.
     if (view.isEmpty) {
@@ -1072,6 +1080,8 @@ extension BinaryWriterScatterGather on BinaryWriter {
   /// If [writeView] was never called, returns a single contiguous chunk (or an
   /// empty list when nothing was written).
   List<Uint8List> takeChunks() {
+    _ws._checkNotReleased();
+
     final segs = _ws.segments;
     final offset = _ws.offset;
 
@@ -1242,7 +1252,7 @@ extension BinaryWriterRandomAccess on BinaryWriter {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int getUint64(int position, [Endian endian = Endian.big]) =>
-      _ws.data.getUint64(position, endian);
+      int64.getUint64(_ws.data, position, endian);
 
   /// Reads a 64-bit signed integer at the specified [position] without changing
   /// the current write position.
@@ -1254,7 +1264,7 @@ extension BinaryWriterRandomAccess on BinaryWriter {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int getInt64(int position, [Endian endian = Endian.big]) =>
-      _ws.data.getInt64(position, endian);
+      int64.getInt64(_ws.data, position, endian);
 
   /// Reads a 32-bit floating-point number at the specified [position] without
   /// changing the current write position.
@@ -1371,7 +1381,7 @@ extension BinaryWriterRandomAccess on BinaryWriter {
   @pragma('dart2js:tryInline')
   void setUint64(int position, int value, [Endian endian = Endian.big]) {
     _checkRange(value, 0, kMaxInt64, 'Uint64');
-    _ws.data.setUint64(position, value, endian);
+    int64.setUint64(_ws.data, position, value, endian);
   }
 
   /// Writes a 64-bit signed integer at the specified [position] without
@@ -1385,7 +1395,7 @@ extension BinaryWriterRandomAccess on BinaryWriter {
   @pragma('dart2js:tryInline')
   void setInt64(int position, int value, [Endian endian = Endian.big]) {
     _checkRange(value, kMinInt64, kMaxInt64, 'Int64');
-    _ws.data.setInt64(position, value, endian);
+    int64.setInt64(_ws.data, position, value, endian);
   }
 
   /// Writes a 32-bit floating-point number at the specified [position] without
@@ -1619,6 +1629,8 @@ extension _BinaryWriterInternal on BinaryWriter {
   }
 }
 
+final _emptyByteData = ByteData(0);
+
 /// Internal state holder for [BinaryWriter].
 ///
 /// Manages the underlying buffer, capacity tracking, and expansion logic.
@@ -1629,11 +1641,21 @@ final class _WriterState {
 
   _WriterState._fromSize(int size)
     : _size = size,
-      _isInPool = false,
+      _isReleased = false,
       capacity = (size + 63) & ~63,
       offset = 0,
       list = Uint8List((size + 63) & ~63) {
     data = list.buffer.asByteData();
+  }
+
+  /// Takes over the buffer of [other], starting empty.
+  _WriterState._adopt(_WriterState other)
+    : _size = other._size,
+      _isReleased = false,
+      capacity = other.capacity,
+      offset = 0,
+      list = other.list {
+    data = other.data;
   }
 
   static int _validateInitialBufferSize(int value) {
@@ -1662,9 +1684,8 @@ final class _WriterState {
   /// Initial buffer size.
   final int _size;
 
-  /// Whether this writer is currently in the pool (not available for direct
-  /// use).
-  bool _isInPool;
+  /// Whether this writer was given back to a pool and lost its buffer.
+  bool _isReleased;
 
   /// Sealed scatter-gather output segments (owned prefixes + borrowed views).
   ///
@@ -1680,17 +1701,42 @@ final class _WriterState {
     data = list.buffer.asByteData();
     capacity = alignedSize;
     offset = 0;
-    _isInPool = false;
+    _isReleased = false;
     // Scatter-gather segments must not survive a reset: a retained segment
     // would leak borrowed payload views or emit stale data on reuse.
     segments = null;
   }
 
+  /// Moves the buffer into a new state and leaves this one without any.
+  ///
+  /// The pool stores the returned state, so whoever still holds the old writer
+  /// cannot reach a buffer that now belongs to someone else. Zero capacity
+  /// sends every later write into [_expand], which reports the misuse; the
+  /// regular write path needs no extra check.
+  _WriterState _release() {
+    final next = _WriterState._adopt(this);
+
+    _isReleased = true;
+    list = emptyUintList_;
+    data = _emptyByteData;
+    capacity = 0;
+    offset = 0;
+    segments = null;
+
+    return next;
+  }
+
+  void _checkNotReleased() {
+    if (_isReleased) {
+      throw StateError(
+        'This BinaryWriter was released to its pool and cannot be used.',
+      );
+    }
+  }
+
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void ensureSize(int size) {
-    assert(!_isInPool, 'Cannot ensure size on a pooled writer');
-
     if (offset + size > capacity) {
       _expand(size);
     }
@@ -1699,8 +1745,6 @@ final class _WriterState {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void ensureOneByte() {
-    assert(!_isInPool, 'Cannot ensure size on a pooled writer');
-
     if (offset + 1 > capacity) {
       _expand(1);
     }
@@ -1709,8 +1753,6 @@ final class _WriterState {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void ensureTwoBytes() {
-    assert(!_isInPool, 'Cannot ensure size on a pooled writer');
-
     if (offset + 2 > capacity) {
       _expand(2);
     }
@@ -1719,8 +1761,6 @@ final class _WriterState {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void ensureFourBytes() {
-    assert(!_isInPool, 'Cannot ensure size on a pooled writer');
-
     if (offset + 4 > capacity) {
       _expand(4);
     }
@@ -1729,8 +1769,6 @@ final class _WriterState {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   void ensureEightBytes() {
-    assert(!_isInPool, 'Cannot ensure size on a pooled writer');
-
     if (offset + 8 > capacity) {
       _expand(8);
     }
@@ -1742,6 +1780,8 @@ final class _WriterState {
   /// but ensures the buffer is always large enough for the requested size.
   @pragma('vm:never-inline')
   void _expand(int size) {
+    _checkNotReleased();
+
     final req = offset + size;
     // Grow by 1.5x (exponential growth with better memory efficiency)
     var newCapacity = capacity + (capacity >> 1);

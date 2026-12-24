@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 
 import '../binary_reader.dart';
 import '../constants.dart';
+import '../int64.dart' as int64;
 import '../internal.dart';
 import 'transactional_reader.dart';
 
@@ -300,7 +301,7 @@ extension type StreamBinaryReader._(_StreamReaderState _s)
       return val;
     }
 
-    return _readCrossChunk(8, (data) => data.getUint64(0, endian));
+    return _readCrossChunk(8, (data) => int64.getUint64(data, 0, endian));
   }
 
   /// Reads a 64-bit signed integer.
@@ -326,7 +327,7 @@ extension type StreamBinaryReader._(_StreamReaderState _s)
       return val;
     }
 
-    return _readCrossChunk(8, (data) => data.getInt64(0, endian));
+    return _readCrossChunk(8, (data) => int64.getInt64(data, 0, endian));
   }
 
   /// Reads a 32-bit floating-point number.

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'constants.dart';
+import 'int64.dart' as int64;
 import 'internal.dart';
 
 /// A high-performance binary reader for decoding data from a byte buffer.
@@ -439,7 +440,8 @@ extension BinaryReaderNumeric on BinaryReader {
   /// **Note:** Since Dart's `int` type is a signed 64-bit integer, this method
   /// will return negative values for numbers greater than 2^63 - 1.
   ///
-  /// On web targets, precision is limited to 2^53.
+  /// Where `int` is a JavaScript number, throws [UnsupportedError] for values
+  /// above 2^53 - 1 instead of rounding them. WebAssembly has full 64-bit ints.
   ///
   /// [endian] specifies byte order (defaults to big-endian).
   ///
@@ -454,7 +456,7 @@ extension BinaryReaderNumeric on BinaryReader {
   int readUint64([Endian endian = .big]) {
     _checkBounds(8, 'Uint64');
 
-    final value = _rs.data.getUint64(_rs.offset, endian);
+    final value = int64.getUint64(_rs.data, _rs.offset, endian);
     _rs.offset += 8;
 
     return value;
@@ -462,7 +464,9 @@ extension BinaryReaderNumeric on BinaryReader {
 
   /// Reads a 64-bit signed integer.
   ///
-  /// Note: Dart's integer precision is limited to 2^53 on web targets.
+  /// Where `int` is a JavaScript number, throws [UnsupportedError] for values
+  /// outside ±(2^53 - 1) instead of rounding them. WebAssembly has full 64-bit
+  /// ints.
   ///
   /// [endian] specifies byte order (defaults to big-endian).
   ///
@@ -477,7 +481,7 @@ extension BinaryReaderNumeric on BinaryReader {
   int readInt64([Endian endian = .big]) {
     _checkBounds(8, 'Int64');
 
-    final value = _rs.data.getInt64(_rs.offset, endian);
+    final value = int64.getInt64(_rs.data, _rs.offset, endian);
     _rs.offset += 8;
 
     return value;
@@ -838,7 +842,7 @@ extension BinaryReaderRandomAccess on BinaryReader {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int getUint64(int position, [Endian endian = Endian.big]) =>
-      _rs.data.getUint64(position, endian);
+      int64.getUint64(_rs.data, position, endian);
 
   /// Reads a 64-bit signed integer at the specified [position] without changing
   /// the current read position.
@@ -849,7 +853,7 @@ extension BinaryReaderRandomAccess on BinaryReader {
   @pragma('vm:prefer-inline')
   @pragma('dart2js:tryInline')
   int getInt64(int position, [Endian endian = Endian.big]) =>
-      _rs.data.getInt64(position, endian);
+      int64.getInt64(_rs.data, position, endian);
 
   /// Reads a 32-bit floating-point number at the specified [position] without
   /// changing the current read position.

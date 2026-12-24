@@ -1,5 +1,16 @@
 <!-- markdownlint-disable-file MD025 -->
 
+# 6.2.0
+
+**Fixes:**
+
+- **Web**: 64-bit integers now work when compiled to JavaScript. `readUint64`/`readInt64`, `writeUint64`/`writeInt64`, their random-access `get*`/`set*` counterparts and `StreamBinaryReader` used to throw `Unsupported operation: Uint64 accessor not supported by dart2js`. The supported range there is ±(2^53 - 1); reading a value outside it throws `UnsupportedError` rather than returning a rounded number. Native and WebAssembly behaviour is unchanged.
+- **BinaryWriterPool**: a released writer can no longer touch the buffer it gave back. Writing to it, or calling `takeBytes()`/`toBytes()`, throws a `StateError`; before, this was only checked by a debug `assert`, and in release builds it silently wrote into a buffer that could already belong to another writer. Releasing a writer twice stays a no-op even after its buffer was handed out again. The regular write path has no extra checks.
+
+**Tests:**
+
+- Added a cross-platform suite, `test/web`, which CI runs on the VM, dart2js and dart2wasm.
+
 # 6.1.1
 
 **Update Deps**: meta: '>=1.18.0 <2.0.0'
