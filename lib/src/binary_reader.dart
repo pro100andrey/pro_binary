@@ -669,13 +669,11 @@ extension BinaryReaderBytesString on BinaryReader {
 
     _checkBounds(length, 'String');
 
-    final bOffset = _rs.baseOffset;
-    final offset = _rs.offset;
-    final view = _rs.data.buffer.asUint8List(bOffset + offset, length);
+    final start = _rs.offset;
+    final end = start + length;
+    _rs.offset = end;
 
-    _rs.offset += length;
-
-    return utf8.decode(view, allowMalformed: allowMalformed);
+    return _decodeUtf8(_rs.list, start, end, allowMalformed);
   }
 
   /// Reads a length-prefixed UTF-8 encoded string.
@@ -1065,19 +1063,48 @@ extension _BinaryReaderInternal on BinaryReader {
   @pragma('dart2js:tryInline')
   void _checkBounds(int bytes, String type, [int? offset]) {
     final start = offset ?? _rs.offset;
-    final end = start + bytes;
 
+    if (start < 0 || start + bytes > _rs.length) {
+      _throwOutOfBounds(start, bytes, type);
+    }
+  }
+
+  /// Kept out of line so that inlined reads stay small.
+  @pragma('vm:never-inline')
+  Never _throwOutOfBounds(int start, int bytes, String type) {
     if (start < 0 || start > _rs.length) {
       throw RangeError.range(start, 0, _rs.length, 'offset');
     }
 
-    if (end > _rs.length) {
-      throw RangeError(
-        'Not enough bytes to read $type: required $bytes bytes, available '
-        '${_rs.length - _rs.offset} bytes at offset ${_rs.offset}',
-      );
+    throw RangeError(
+      'Not enough bytes to read $type: required $bytes bytes, available '
+      '${_rs.length - _rs.offset} bytes at offset ${_rs.offset}',
+    );
+  }
+}
+
+/// Longest string worth scanning for ASCII before the general decoder.
+///
+/// Short strings are mostly keys and identifiers, and for them the setup cost
+/// of the general decoder dominates. Long ones it handles faster itself.
+const _asciiScanLimit = 64;
+
+/// Decodes `bytes[start, end)` in place, without creating a view of the range.
+String _decodeUtf8(Uint8List bytes, int start, int end, bool allowMalformed) {
+  if (end - start <= _asciiScanLimit) {
+    var i = start;
+    while (i < end && bytes[i] < 0x80) {
+      i++;
+    }
+
+    if (i == end) {
+      return String.fromCharCodes(bytes, start, end);
     }
   }
+
+  return Utf8Decoder(
+    allowMalformed: allowMalformed,
+  ).convert(bytes, start, end);
 }
 
 /// Internal state holder for [BinaryReader].

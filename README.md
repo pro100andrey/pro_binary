@@ -205,7 +205,7 @@ Explore the [example](example/) directory for complete, runnable projects:
 
 | Component | Description |
 | --------- | ----------- |
-| **BinaryWriter** | Fast encoder for fixed-width (incl. 24-bit `writeUint24`), VarInt/ZigZag, and one-pass strings. Features automatic expansion, pooling, in-place buffer manipulation (`skip`, `shiftBytes`), and scatter-gather zero-copy output (`writeView`, `takeChunks`, `writeTo`). |
+| **BinaryWriter** | Fast encoder for fixed-width (incl. 24-bit `writeUint24`), VarInt/ZigZag, and one-pass strings. Features automatic expansion, pooling, in-place buffer manipulation (`skip`, `shiftBytes`, `insertGap`), marker-plus-value writes (`writeTaggedUint16`, ...), and scatter-gather zero-copy output (`writeView`, `takeChunks`, `writeTo`). |
 | **BinaryReader** | Zero-copy decoder for fixed-width (incl. 24-bit `readUint24`), VarInt/ZigZag, and strings, with advanced navigation (`seek`, `rewind`, `peek`). Optimized for performance. |
 | **StreamBinaryReader** | Handles async data chunks seamlessly with a transactional `bookmark`/`rollback` model for partial data. |
 | **BinaryStreamTransformer** | The easiest way to parse a `Stream<List<int>>` into a stream of typed messages or objects. |
